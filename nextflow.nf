@@ -25,19 +25,19 @@ if (!params.reads){params.reads = ""}
 if (!params.mate){params.mate = ""} 
 if (!params.firstRound){params.firstRound = ""} 
 if (!params.genome){params.genome = ""} 
-if (!params.contigs_list){params.contigs_list = ""} 
 // Stage empty file to be used as an optional input where required
 ch_empty_file_1 = file("$baseDir/.emptyfiles/NO_FILE_1", hidden:true)
 
 if (params.reads){
 Channel
 	.fromFilePairs( params.reads,checkExists:true , size: params.mate == "single" ? 1 : params.mate == "pair" ? 2 : params.mate == "triple" ? 3 : params.mate == "quadruple" ? 4 : -1 ) 
-	.set{g_1_0_g_59}
+	.set{g_1_1_g_63}
   } else {  
-	g_1_0_g_59 = Channel.empty()
+	g_1_1_g_63 = Channel.empty()
  }
 
 Channel.value(params.mate).set{g_2_1_g_59}
+(g_2_0_g_63) = [g_2_1_g_59]
 Channel.value(params.firstRound).set{g_7_2_g_56}
 g_48_0_g_55 = file(params.genome, type: 'any')
 g_48_0_g_58 = file(params.genome, type: 'any')
@@ -145,6 +145,30 @@ $cmd
 """
 }
 
+
+
+process FastQC {
+
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /.*.(html|zip)$/) "outputFastQC/$filename"}
+input:
+ val mate
+ tuple val(name), file(reads)
+
+output:
+ path '*.{html,zip}'  ,emit:g_63_FastQCout00 
+ tuple val(name), file("reads/*")  ,emit:g_63_reads10_g_59 
+
+when:
+(params.run_FastQC && (params.run_FastQC == "yes"))
+
+script:
+"""
+fastqc ${reads} 
+mkdir reads
+mv ${reads} reads/.
+"""
+}
+
 //* autofill
 if ($HOSTNAME == "default"){
     $CPU  = 8
@@ -192,27 +216,38 @@ if ($HOSTNAME == "default"){
 //* platform
 //* autofill
 
-process markDuplicatesSpark {
+process markDuplicates {
 
 publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /${name}_dedup_metrics.txt$/) "output_dedup_metrics/$filename"}
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /${name}_pre_dedup_coverage.tsv$/) "outputPreDedupCoverage/$filename"}
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /${name}_coverage.tsv$/) "outputCoverage/$filename"}
 input:
  tuple val(name), file(reads)
 
 output:
  tuple val(name), file("${name}_sorted_dedup.bam")  ,emit:g_35_mapped_reads00_g_56 
  path "${name}_dedup_metrics.txt"  ,emit:g_35_txtFile11 
+ path "${name}_pre_dedup_coverage.tsv"  ,emit:g_35_outputFileTSV22 
+ path "${name}_coverage.tsv"  ,emit:g_35_outputFileTSV33 
 
 container 'quay.io/kyle92/bwamem2-gatk4:1.0.1'
 
 script:
 	
 """
+# run samtools coverage before marking duplications
+samtools coverage -o ${name}_pre_dedup_coverage.tsv ${reads}
+
 mkdir -p tmp/${name}
 gatk --java-options '-Djava.io.tmpdir=tmp/${name}' \
  MarkDuplicates \
 -I ${reads} \
 -M ${name}_dedup_metrics.txt \
--O ${name}_sorted_dedup.bam 
+-O ${name}_sorted_dedup.bam
+
+# run samtools coverage again
+samtools coverage -o ${name}_coverage.tsv ${name}_sorted_dedup.bam
+
 rm -r tmp/${name}
 """
 }
@@ -278,13 +313,26 @@ g_49_bwaindex02_g_59 = check_BWA_files.out.g_49_bwaindex02_g_59
 }
 
 
-bwa_mem2_align(g_1_0_g_59,g_2_1_g_59,g_49_bwaindex02_g_59)
+if (!((params.run_FastQC && (params.run_FastQC == "yes")))){
+g_1_1_g_63.set{g_63_reads10_g_59}
+g_63_FastQCout00 = Channel.empty()
+} else {
+
+FastQC(g_2_0_g_63,g_1_1_g_63)
+g_63_FastQCout00 = FastQC.out.g_63_FastQCout00
+g_63_reads10_g_59 = FastQC.out.g_63_reads10_g_59
+}
+
+
+bwa_mem2_align(g_63_reads10_g_59,g_2_1_g_59,g_49_bwaindex02_g_59)
 g_59_bam_file00_g_35 = bwa_mem2_align.out.g_59_bam_file00_g_35
 
 
-markDuplicatesSpark(g_59_bam_file00_g_35)
-g_35_mapped_reads00_g_56 = markDuplicatesSpark.out.g_35_mapped_reads00_g_56
-g_35_txtFile11 = markDuplicatesSpark.out.g_35_txtFile11
+markDuplicates(g_59_bam_file00_g_35)
+g_35_mapped_reads00_g_56 = markDuplicates.out.g_35_mapped_reads00_g_56
+g_35_txtFile11 = markDuplicates.out.g_35_txtFile11
+g_35_outputFileTSV22 = markDuplicates.out.g_35_outputFileTSV22
+g_35_outputFileTSV33 = markDuplicates.out.g_35_outputFileTSV33
 
 
 HaplotypeCaller(g_35_mapped_reads00_g_56,g_55_genomeDict01_g_56,g_7_2_g_56)

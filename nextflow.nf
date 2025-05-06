@@ -23,8 +23,8 @@ def pathChecker(input, path, type){
 }
 if (!params.reads){params.reads = ""} 
 if (!params.mate){params.mate = ""} 
-if (!params.firstRound){params.firstRound = ""} 
 if (!params.genome){params.genome = ""} 
+if (!params.inputIntervalList){params.inputIntervalList = ""} 
 // Stage empty file to be used as an optional input where required
 ch_empty_file_1 = file("$baseDir/.emptyfiles/NO_FILE_1", hidden:true)
 
@@ -38,9 +38,9 @@ Channel
 
 Channel.value(params.mate).set{g_2_1_g_59}
 (g_2_0_g_63) = [g_2_1_g_59]
-Channel.value(params.firstRound).set{g_7_2_g_56}
 g_48_0_g_55 = file(params.genome, type: 'any')
 g_48_0_g_58 = file(params.genome, type: 'any')
+g_69_1_g_68 = file(params.inputIntervalList, type: 'any')
 
 //* autofill
 if ($HOSTNAME == "default"){
@@ -57,7 +57,7 @@ input:
  path genome
 
 output:
- path "genomeDict"  ,emit:g_55_genomeDict01_g_56 
+ path "genomeDict"  ,emit:g_55_genomeDict00_g_56 
 
 container 'quay.io/viascientific/gatk:1.0.0'
 stageInMode 'copy'
@@ -225,7 +225,7 @@ input:
  tuple val(name), file(reads)
 
 output:
- tuple val(name), file("${name}_sorted_dedup.bam")  ,emit:g_35_mapped_reads00_g_56 
+ tuple val(name), file("${name}_sorted_dedup.bam")  ,emit:g_35_mapped_reads00_g_68 
  path "${name}_dedup_metrics.txt"  ,emit:g_35_txtFile11 
  path "${name}_pre_dedup_coverage.tsv"  ,emit:g_35_outputFileTSV22 
  path "${name}_coverage.tsv"  ,emit:g_35_outputFileTSV33 
@@ -252,6 +252,41 @@ rm -r tmp/${name}
 """
 }
 
+
+process BAM_Interval_Split {
+
+input:
+ tuple val(name),file(bam)
+ path file(interval_list)
+
+output:
+ tuple "bams_by_interval/*"  ,emit:g_68_outputDir01_g_56 
+
+container = 'quay.io/kyle92/bwamem2-gatk4:1.0.1'
+
+script:
+"""
+mkdir -p bams_by_interval
+
+samtools index ${bam}
+
+grep -v '^@' ${interval_list} | awk -v name=${name} -v deduped_bam=${bam} '{
+  split(\$0, a, "\t");
+  region = a[1]":"a[2]"-"a[3];
+  subdir = "bams_by_interval/" name "_" a[1];
+  bamfile = subdir "/aligned_reads.bam";
+  intfile = subdir "/interval.interval_list";
+
+  system("mkdir -p " subdir);
+  print "Extracting " region " -> " bamfile;
+  system("samtools view -bh -o " bamfile " " deduped_bam " " region);
+  system("samtools index " bamfile);
+  system("echo \"@SQ\\tSN:" a[1] "\\tLN:" a[3] "\" > " intfile);
+  system("echo " a[1] "\\t" a[2] "\\t" a[3] "\\t+\\t." >> " intfile);
+}'
+"""
+}
+
 //* autofill
 if ($HOSTNAME == "default"){
     $CPU  = 10
@@ -263,30 +298,51 @@ if ($HOSTNAME == "default"){
 
 process HaplotypeCaller {
 
-publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /(${input_bam}|${name}_raw_variants_${round}.vcf)$/) "outputvcf/$filename"}
 input:
- tuple val(name), file(input_bam)
  path ref
- val round
+ path split_bams
 
 output:
- tuple val(name), val(round), file("${input_bam}"), file("${name}_raw_variants_${round}.vcf")  ,emit:g_56_VCFset00 
+ path "{$name}_raw_variants.vcf"  ,emit:g_56_vcfFile00_g_71 
 
 container 'quay.io/kyle92/bwamem2-gatk4:1.0.1'
 
 script:
+def name = split_bams.getName()
+def bam = file("${split_bams}/aligned_reads.bam")
+def interval = file("${split_bams}/interval.interval_list")
 def avail_mem = (task.memory.mega*0.8).intValue()
 def avail_threads = (task.cpus*0.8).intValue()
 
 """
-samtools index $input_bam
 indexname=\$(ls ${ref}/*.fa )
 gatk --java-options "-Xmx${avail_mem}M -XX:+UseG1GC -Dsamjdk.use_async_io=true -Dsamjdk.buffer_size=131072" \\
 	HaplotypeCaller \\
     --native-pair-hmm-threads ${avail_threads} \\
 	-R \${indexname} \\
-	-I $input_bam \\
-	-O ${name}_raw_variants_${round}.vcf
+	-I ${bam} \\
+	-L ${interval}
+	-O ${name}_raw_variants.vcf
+"""
+}
+
+
+process GATK_MergeVCFs {
+
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /merged_variants.vcf$/) "outputMergedVCF/$filename"}
+input:
+ path vcf_files
+
+output:
+ path "merged_variants.vcf"  ,emit:g_71_outputFileVCF00 
+
+container = 'quay.io/kyle92/bwamem2-gatk4:1.0.1'
+
+script:
+def inputs = vcf_files.collect { "--INPUT ${it}" }.join(" ")
+
+"""
+gatk MergeVcfs ${inputs} --OUTPUT merged_variants.vcf
 """
 }
 
@@ -295,7 +351,7 @@ workflow {
 
 
 build_gatk4_genome_dictionary(g_48_0_g_55)
-g_55_genomeDict01_g_56 = build_gatk4_genome_dictionary.out.g_55_genomeDict01_g_56
+g_55_genomeDict00_g_56 = build_gatk4_genome_dictionary.out.g_55_genomeDict00_g_56
 
 
 Check_Build_BWAMEM2(g_48_0_g_58)
@@ -329,14 +385,22 @@ g_59_bam_file00_g_35 = bwa_mem2_align.out.g_59_bam_file00_g_35
 
 
 markDuplicates(g_59_bam_file00_g_35)
-g_35_mapped_reads00_g_56 = markDuplicates.out.g_35_mapped_reads00_g_56
+g_35_mapped_reads00_g_68 = markDuplicates.out.g_35_mapped_reads00_g_68
 g_35_txtFile11 = markDuplicates.out.g_35_txtFile11
 g_35_outputFileTSV22 = markDuplicates.out.g_35_outputFileTSV22
 g_35_outputFileTSV33 = markDuplicates.out.g_35_outputFileTSV33
 
 
-HaplotypeCaller(g_35_mapped_reads00_g_56,g_55_genomeDict01_g_56,g_7_2_g_56)
-g_56_VCFset00 = HaplotypeCaller.out.g_56_VCFset00
+BAM_Interval_Split(g_35_mapped_reads00_g_68,g_69_1_g_68)
+g_68_outputDir01_g_56 = BAM_Interval_Split.out.g_68_outputDir01_g_56
+
+
+HaplotypeCaller(g_55_genomeDict00_g_56,g_68_outputDir01_g_56.flatten())
+g_56_vcfFile00_g_71 = HaplotypeCaller.out.g_56_vcfFile00_g_71
+
+
+GATK_MergeVCFs(g_56_vcfFile00_g_71.collect())
+g_71_outputFileVCF00 = GATK_MergeVCFs.out.g_71_outputFileVCF00
 
 
 }

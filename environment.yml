@@ -1,0 +1,19 @@
+# You can use this file to create a conda environment for this pipeline:
+#   conda env create -f environment.yml
+name: dolphinnext
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+  - anaconda
+dependencies:
+  - R=4.1
+  - java-jdk
+  - bwa=0.7.17
+  - vcftools=0.1.16
+  - bcftools=1.8
+  - picard=2.26.11
+  - samtools=1.7
+  - gatk4=4.2.5.0
+  - vcf2maf=1.6.21
+  - snpeff=5.1
